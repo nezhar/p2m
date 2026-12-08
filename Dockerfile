@@ -1,5 +1,5 @@
 # Use the official Nginx image as the base image
-FROM nginx:alpine
+FROM nginx:1.31-alpine
 
 # Copy the HTML file to the Nginx HTML directory
 COPY index.html /usr/share/nginx/html/index.html
