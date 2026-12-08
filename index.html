@@ -209,9 +209,172 @@
             });
             turndownService.remove("caption");
 
+            // Google Docs marks bold, italic and strikethrough with inline
+            // styles on <span> instead of <b>, <i> and <s>.
+            turndownService.addRule("styledSpan", {
+                filter: (node) =>
+                    node.nodeName === "SPAN" && spanMarks(node).length > 0,
+                replacement(content, node) {
+                    if (!content.trim()) return content;
+                    return spanMarks(node).reduce(
+                        (inner, mark) => mark + inner + mark,
+                        content,
+                    );
+                },
+            });
+
+            function spanMarks(span) {
+                const style = span.style;
+                const marks = [];
+                if (/line-through/.test(style.textDecoration)) marks.push("~~");
+                if (style.fontStyle === "italic") marks.push("*");
+                const weight = style.fontWeight;
+                if (weight === "bold" || Number(weight) >= 600) marks.push("**");
+                return span.closest("b, strong, h1, h2, h3, h4, h5, h6, pre, code")
+                    ? marks.filter((mark) => mark !== "**")
+                    : marks;
+            }
+
+            const BLOCKS =
+                /^(P|DIV|H[1-6]|UL|OL|LI|TABLE|PRE|BLOCKQUOTE|HR|SECTION|ARTICLE)$/;
+
+            function isBlock(node) {
+                return node === null || BLOCKS.test(node.nodeName);
+            }
+
+            // Nearest sibling that is not whitespace; null at the edge.
+            function sibling(node, direction) {
+                const step = direction < 0 ? "previousSibling" : "nextSibling";
+                let next = node[step];
+                while (next && next.nodeType === Node.TEXT_NODE && !next.data.trim()) {
+                    next = next[step];
+                }
+                return next;
+            }
+
+            // Number of a list marker such as "5.", "c)" or "iv.".
+            function markerNumber(marker) {
+                const value = marker.replace(/[.)]$/, "").toLowerCase();
+                if (/^\d+$/.test(value)) return Number(value);
+                if (/^[a-z]$/.test(value) && !/^[ivx]$/.test(value)) {
+                    return value.charCodeAt(0) - 96;
+                }
+                const roman = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+                let total = 0;
+                for (let i = 0; i < value.length; i++) {
+                    const current = roman[value[i]];
+                    const next = roman[value[i + 1]] || 0;
+                    total += current < next ? -current : current;
+                }
+                return total || 1;
+            }
+
+            function unwrap(element) {
+                element.replaceWith(...element.childNodes);
+            }
+
+            // Word for Windows writes lists as paragraphs with an
+            // "mso-list: l0 level1" style and the bullet as plain text.
+            function convertWordLists(body) {
+                let stack = [];
+                let previous = null;
+                const listParagraphs = [];
+                for (const paragraph of body.querySelectorAll("p[style]")) {
+                    const match = /mso-list:\s*l\d+\s+level(\d+)/i.exec(
+                        paragraph.getAttribute("style"),
+                    );
+                    if (!match) continue;
+                    const level = Number(match[1]);
+                    const markerSpan = paragraph.querySelector(
+                        '[style*="mso-list:Ignore" i], [style*="mso-list: Ignore" i]',
+                    );
+                    const marker = markerSpan
+                        ? markerSpan.textContent.replace(/\s+/g, "")
+                        : "";
+                    if (markerSpan) markerSpan.remove();
+                    const ordered = /^(\d+|[a-z]|[ivxlc]+)[.)]$/i.test(marker);
+
+                    if (paragraph.previousElementSibling !== previous) stack = [];
+                    while (stack.length > level) stack.pop();
+                    while (stack.length < level) {
+                        const list = document.createElement(ordered ? "ol" : "ul");
+                        if (ordered && stack.length === level - 1) {
+                            const start = markerNumber(marker);
+                            if (start !== 1) list.setAttribute("start", start);
+                        }
+                        const parentItem = stack.length
+                            ? stack[stack.length - 1].lastElementChild
+                            : null;
+                        if (parentItem) parentItem.append(list);
+                        else if (stack.length) stack[stack.length - 1].append(list);
+                        else paragraph.before(list);
+                        stack.push(list);
+                    }
+                    const item = document.createElement("li");
+                    item.append(...paragraph.childNodes);
+                    stack[stack.length - 1].append(item);
+                    listParagraphs.push(paragraph);
+                    previous = paragraph;
+                }
+                listParagraphs.forEach((paragraph) => paragraph.remove());
+            }
+
+            function cleanHtml(html) {
+                const doc = new DOMParser().parseFromString(html, "text/html");
+                const body = doc.body;
+                body.querySelectorAll(
+                    "style, script, template, meta, link, title, xml, o\\:p",
+                ).forEach((element) => element.remove());
+
+                // Google Docs wraps the whole paste in a <b> that is not bold.
+                body.querySelectorAll('b[id^="docs-internal-guid"]').forEach(unwrap);
+                body.querySelectorAll("b, strong").forEach((element) => {
+                    const weight = element.style.fontWeight;
+                    if (!weight) return;
+                    if (weight === "normal" || Number(weight) < 600) {
+                        unwrap(element);
+                    }
+                });
+
+                // Google Docs puts <br> between blocks; keep line breaks in text.
+                body.querySelectorAll(":scope > br").forEach((br) => {
+                    if (isBlock(sibling(br, -1)) && isBlock(sibling(br, 1))) {
+                        br.remove();
+                    }
+                });
+
+                // Google Docs puts each list item in a <p>, which would make
+                // every list loose, and nests sublists directly in the list.
+                body.querySelectorAll("li > p:only-child").forEach(unwrap);
+                body.querySelectorAll(
+                    ":is(ul, ol) > :is(ul, ol)",
+                ).forEach((list) => {
+                    const item = list.previousElementSibling;
+                    if (item && item.nodeName === "LI") item.append(list);
+                });
+
+                convertWordLists(body);
+
+                const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    const node = walker.currentNode;
+                    if (!node.parentElement.closest("pre, code")) {
+                        node.data = node.data.replace(/\u00a0/g, " ");
+                    }
+                }
+
+                // Empty paragraphs (spacing in Docs and Word) add blank lines.
+                body.querySelectorAll("p").forEach((paragraph) => {
+                    if (!paragraph.textContent.trim() && !paragraph.querySelector("img")) {
+                        paragraph.remove();
+                    }
+                });
+                return body;
+            }
+
             function toMarkdown(html) {
                 return turndownService
-                    .turndown(html)
+                    .turndown(cleanHtml(html))
                     .replace(/^[ \t]+$/gm, "")
                     .trim();
             }
