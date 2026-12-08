@@ -85,9 +85,48 @@
             const statusBox = document.getElementById("status");
 
             const turndownService = new TurndownService({
+                headingStyle: "atx",
+                bulletListMarker: "-",
                 codeBlockStyle: "fenced",
+                emDelimiter: "*",
                 hr: "---",
             });
+
+            // Turndown pads list markers to four characters ("-   item");
+            // use a single space and indent nested content to match.
+            turndownService.addRule("listItem", {
+                filter: "li",
+                replacement(content, node, options) {
+                    const parent = node.parentNode;
+                    let prefix = options.bulletListMarker + " ";
+                    if (parent.nodeName === "OL") {
+                        const start = Number(parent.getAttribute("start")) || 1;
+                        const index = Array.prototype.indexOf.call(
+                            parent.children,
+                            node,
+                        );
+                        prefix = start + index + ". ";
+                    }
+                    const indent = " ".repeat(prefix.length);
+                    content = content
+                        .replace(/^\n+/, "")
+                        .replace(/\n+$/, "\n")
+                        .replace(/\n/gm, "\n" + indent);
+                    const isLast = !node.nextSibling;
+                    return (
+                        prefix +
+                        content +
+                        (isLast || /\n$/.test(content) ? "" : "\n")
+                    );
+                },
+            });
+
+            function toMarkdown(html) {
+                return turndownService
+                    .turndown(html)
+                    .replace(/^[ \t]+$/gm, "")
+                    .trim();
+            }
 
             let statusTimer;
             function showStatus(message) {
@@ -120,7 +159,7 @@
                 let markdown = "";
                 if (html) {
                     try {
-                        markdown = turndownService.turndown(html).trim();
+                        markdown = toMarkdown(html);
                     } catch (error) {
                         showStatus(
                             "Could not convert the pasted HTML, pasted as plain text instead.",
