@@ -43,6 +43,19 @@
                 opacity: 0.7;
                 animation: fadeInOut 3s infinite;
             }
+            .status {
+                position: absolute;
+                bottom: 10px;
+                left: 10px;
+                padding: 6px 10px;
+                border-radius: 4px;
+                font-size: 14px;
+                background-color: #5c2b2b;
+                color: #ffffff;
+            }
+            .status[hidden] {
+                display: none;
+            }
             @keyframes fadeInOut {
                 0%,
                 100% {
@@ -60,6 +73,7 @@
             placeholder="Paste your clipboard here..."
         ></textarea>
         <div class="watermark">p2m</div>
+        <div id="status" class="status" role="status" hidden></div>
 
         <script
             src="https://unpkg.com/turndown@7.2.5/dist/turndown.js"
@@ -67,21 +81,55 @@
             crossorigin="anonymous"
         ></script>
         <script>
+            const textArea = document.getElementById("clipboardTextArea");
+            const statusBox = document.getElementById("status");
+
             const turndownService = new TurndownService({
                 codeBlockStyle: "fenced",
                 hr: "---",
             });
 
-            document
-                .getElementById("clipboardTextArea")
-                .addEventListener("paste", function (event) {
-                    event.preventDefault();
-                    const clipboardData =
-                        event.clipboardData || window.clipboardData;
-                    const pastedData = clipboardData.getData("text/html");
-                    const markdown = turndownService.turndown(pastedData);
-                    this.value = markdown;
-                });
+            let statusTimer;
+            function showStatus(message) {
+                statusBox.textContent = message;
+                statusBox.hidden = false;
+                clearTimeout(statusTimer);
+                statusTimer = setTimeout(() => {
+                    statusBox.hidden = true;
+                }, 5000);
+            }
+
+            // Insert at the cursor and keep the browser's undo history.
+            function insertText(text) {
+                textArea.focus();
+                if (!document.execCommand("insertText", false, text)) {
+                    textArea.setRangeText(
+                        text,
+                        textArea.selectionStart,
+                        textArea.selectionEnd,
+                        "end",
+                    );
+                }
+            }
+
+            textArea.addEventListener("paste", (event) => {
+                event.preventDefault();
+                const html = event.clipboardData.getData("text/html");
+                const text = event.clipboardData.getData("text/plain");
+
+                let markdown = "";
+                if (html) {
+                    try {
+                        markdown = turndownService.turndown(html).trim();
+                    } catch (error) {
+                        showStatus(
+                            "Could not convert the pasted HTML, pasted as plain text instead.",
+                        );
+                        console.error(error);
+                    }
+                }
+                if (markdown || text) insertText(markdown || text);
+            });
         </script>
     </body>
 </html>
