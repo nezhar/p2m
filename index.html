@@ -110,6 +110,7 @@
                     const indent = " ".repeat(prefix.length);
                     content = content
                         .replace(/^\n+/, "")
+                        .replace(/^(\[[ x]\]) +/, "$1 ")
                         .replace(/\n+$/, "\n")
                         .replace(/\n/gm, "\n" + indent);
                     const isLast = !node.nextSibling;
@@ -120,6 +121,93 @@
                     );
                 },
             });
+
+            // GitHub Flavored Markdown: strikethrough, task lists, tables.
+            turndownService.addRule("strikethrough", {
+                filter: ["del", "s", "strike"],
+                replacement: (content) => (content ? "~~" + content + "~~" : ""),
+            });
+
+            turndownService.addRule("taskListItem", {
+                filter: (node) =>
+                    node.nodeName === "INPUT" &&
+                    node.type === "checkbox" &&
+                    node.closest("li") !== null,
+                replacement: (content, node) =>
+                    node.hasAttribute("checked") ? "[x] " : "[ ] ",
+            });
+
+            function tableCell(cell) {
+                const markdown = toMarkdown(cell.innerHTML)
+                    .replace(/ *\n+ */g, "<br>")
+                    .replace(/\|/g, "\\|");
+                return markdown || " ";
+            }
+
+            function tableAlignment(cell) {
+                const align = (
+                    cell.getAttribute("align") ||
+                    cell.style.textAlign ||
+                    ""
+                ).toLowerCase();
+                if (align === "center") return ":---:";
+                if (align === "right") return "---:";
+                if (align === "left") return ":---";
+                return "---";
+            }
+
+            // Use the first row as the header, as Google Docs, Word and
+            // spreadsheets do not mark one with <th>.
+            turndownService.addRule("table", {
+                filter: (node) =>
+                    node.nodeName === "TABLE" &&
+                    !node.querySelector("table") &&
+                    node.rows.length > 0 &&
+                    !(node.rows.length === 1 && node.rows[0].cells.length === 1),
+                replacement(content, node) {
+                    // Place cells on a grid so colspan and rowspan keep the
+                    // following cells in their columns.
+                    const rows = Array.from(node.rows, () => []);
+                    const headerCells = [];
+                    Array.from(node.rows).forEach((row, r) => {
+                        let c = 0;
+                        for (const cell of row.cells) {
+                            while (rows[r][c] !== undefined) c++;
+                            const text = tableCell(cell);
+                            const rowSpan = Math.max(cell.rowSpan, 1);
+                            const colSpan = Math.max(cell.colSpan, 1);
+                            for (let i = 0; i < rowSpan && r + i < rows.length; i++) {
+                                for (let j = 0; j < colSpan; j++) {
+                                    rows[r + i][c + j] = i === 0 && j === 0 ? text : " ";
+                                    if (r + i === 0) headerCells[c + j] = cell;
+                                }
+                            }
+                            c += colSpan;
+                        }
+                    });
+                    const width = Math.max(...rows.map((row) => row.length));
+                    const lines = rows.map(
+                        (row) =>
+                            "| " +
+                            Array.from({ length: width }, (_, i) => row[i] ?? " ").join(
+                                " | ",
+                            ) +
+                            " |",
+                    );
+                    const separator =
+                        "| " +
+                        Array.from({ length: width }, (_, i) =>
+                            headerCells[i] ? tableAlignment(headerCells[i]) : "---",
+                        ).join(" | ") +
+                        " |";
+                    lines.splice(1, 0, separator);
+                    const caption = node.caption
+                        ? toMarkdown(node.caption.innerHTML) + "\n\n"
+                        : "";
+                    return "\n\n" + caption + lines.join("\n") + "\n\n";
+                },
+            });
+            turndownService.remove("caption");
 
             function toMarkdown(html) {
                 return turndownService
