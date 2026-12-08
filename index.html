@@ -319,6 +319,144 @@
                 listParagraphs.forEach((paragraph) => paragraph.remove());
             }
 
+            const MONOSPACE =
+                /courier|consolas|monaco|menlo|monospace|source code|fira code|jetbrains mono|roboto mono/i;
+
+            function inMonospace(node, root) {
+                for (let el = node.parentElement; el; el = el.parentElement) {
+                    if (MONOSPACE.test(el.style.fontFamily)) return true;
+                    if (el === root) break;
+                }
+                return false;
+            }
+
+            function lineText(element) {
+                const clone = element.cloneNode(true);
+                clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+                return clone.textContent;
+            }
+
+            function blockText(element) {
+                const lines = Array.from(element.children);
+                const isLines =
+                    lines.length > 0 &&
+                    lines.every((line) => /^(DIV|P)$/.test(line.nodeName)) &&
+                    Array.from(element.childNodes).every(
+                        (node) => node.nodeType !== Node.TEXT_NODE || !node.data.trim(),
+                    );
+                return isLines
+                    ? lines.map((line) => lineText(line).replace(/\n$/, "")).join("\n")
+                    : lineText(element);
+            }
+
+            function codeLanguage(pre) {
+                const elements = [pre.querySelector("code"), pre];
+                for (let el = pre.parentElement, i = 0; el && i < 2; i++) {
+                    elements.push(el);
+                    el = el.parentElement;
+                }
+                for (const el of elements) {
+                    if (!el) continue;
+                    // lang on a wrapper is usually the page language ("en").
+                    const attribute =
+                        (el.nodeName === "PRE" || el.nodeName === "CODE"
+                            ? el.getAttribute("lang")
+                            : "") ||
+                        el.getAttribute("data-lang") ||
+                        el.getAttribute("data-language");
+                    if (attribute) return attribute;
+                    for (const name of el.classList) {
+                        const match =
+                            /^(?:language|lang)-(.+)$/.exec(name) ||
+                            /^highlight-(?:source|text)-([^-]+)/.exec(name) ||
+                            /^highlight-(?!source|text)([^-]+)$/.exec(name);
+                        if (match) return match[1];
+                    }
+                }
+                return "";
+            }
+
+            const CONTENT_BLOCKS = "h1, h2, h3, h4, h5, h6, ul, ol, table, pre, blockquote";
+
+            function codeBlock(doc, text, language) {
+                const pre = doc.createElement("pre");
+                const code = doc.createElement("code");
+                if (language && !/^(none|plain|plaintext)$/i.test(language)) {
+                    code.className = "language-" + language.toLowerCase();
+                }
+                code.textContent = text.replace(/\u00a0/g, " ").replace(/\n+$/, "");
+                pre.append(code);
+                return pre;
+            }
+
+            function convertCode(doc, body) {
+                // <pre> with highlighting spans, <br> line breaks or no <code>.
+                body.querySelectorAll("pre").forEach((pre) => {
+                    pre.replaceWith(codeBlock(doc, lineText(pre), codeLanguage(pre)));
+                });
+
+                // Editors (VS Code) and documents (Google Docs, Word) mark code
+                // only with a monospace font: turn runs of such blocks into one
+                // code block.
+                let run = [];
+                const flush = () => {
+                    while (run.length && run[run.length - 1].empty) run.pop();
+                    if (!run.length) return;
+                    const text = run
+                        .map((block) => blockText(block).replace(/\n$/, ""))
+                        .join("\n");
+                    run[0].before(codeBlock(doc, text, ""));
+                    run.forEach((block) => block.remove());
+                    run = [];
+                };
+                for (const block of body.querySelectorAll("p, div")) {
+                    if (!block.isConnected || block.closest("td, th, pre")) continue;
+                    const texts = [];
+                    const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+                    while (walker.nextNode()) {
+                        if (walker.currentNode.data.trim()) texts.push(walker.currentNode);
+                    }
+                    const adjacent =
+                        run.length > 0 &&
+                        run[run.length - 1].nextElementSibling === block;
+                    if (block.querySelector("img, " + CONTENT_BLOCKS)) continue;
+                    if (!texts.length) {
+                        // A blank line inside a run of code lines.
+                        if (adjacent) {
+                            block.empty = true;
+                            run.push(block);
+                        }
+                        continue;
+                    }
+                    if (block.querySelector("a")) continue;
+                    const isEditor =
+                        MONOSPACE.test(block.style.fontFamily) &&
+                        /pre/.test(block.style.whiteSpace);
+                    const isLine =
+                        !block.querySelector("p, div") &&
+                        texts.every((text) => inMonospace(text, block));
+                    if (!isEditor && !isLine) continue;
+                    if (!adjacent) flush();
+                    run.push(block);
+                }
+                flush();
+
+                // Monospace text inside a line becomes inline code.
+                body.querySelectorAll("span[style]").forEach((span) => {
+                    if (
+                        span.isConnected &&
+                        !span.querySelector("a, img") &&
+                        MONOSPACE.test(span.style.fontFamily) &&
+                        !span.closest("pre, code") &&
+                        span.textContent.trim()
+                    ) {
+                        const code = doc.createElement("code");
+                        code.textContent = span.textContent;
+                        span.replaceWith(code);
+                    }
+                });
+            }
+
             function cleanHtml(html) {
                 const doc = new DOMParser().parseFromString(html, "text/html");
                 const body = doc.body;
@@ -354,6 +492,7 @@
                 });
 
                 convertWordLists(body);
+                convertCode(doc, body);
 
                 const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
                 while (walker.nextNode()) {
