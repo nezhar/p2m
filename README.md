@@ -5,6 +5,10 @@ converts it to Markdown using the [Turndown](https://github.com/mixmark-io/turnd
 
 ## Usage
 
+Paste with Ctrl+V (Cmd+V) into the text area, or use the **Paste** button, and the HTML from the clipboard is inserted as Markdown at the cursor. Plain text is pasted as is. The **Copy** button puts the Markdown back on the clipboard.
+
+The output uses GitHub Flavored Markdown (tables, strikethrough, task lists, fenced code blocks with language) and cleans up content copied from Google Docs, Word and code editors.
+
 You can access the web application at [https://nezhar.github.io/p2m/](https://nezhar.github.io/p2m/).
 
 Alternatively, you can run the application locally using a http server. For example, you can use the Python http server:
